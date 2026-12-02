@@ -378,6 +378,11 @@ export function useTeamDetail() {
     app.editingTeamId = state.teamId;
     hostPlatform.switchTab({ url: '/pages/publish/publish' });
   }
+  function onEditFixedPlan() {
+    const id = state.team?.fixedPlanId;
+    if (state.role !== 'host' || !id) return;
+    hostPlatform.navigateTo({ url: `/pages/mine/fixed-teams?planId=${encodeURIComponent(id)}` });
+  }
   function onRepublish() {
     const team = state.team;
     if (!team) return;
@@ -519,6 +524,7 @@ export function useTeamDetail() {
     stopManageTouch,
     onManageAction,
     onEdit,
+    onEditFixedPlan,
     onRepublish,
     onCancel,
     onProfileClose,

@@ -63,6 +63,7 @@ export default defineUniPages({
       },
     },
     { path: 'pages/mine/teams', style: { navigationBarTitleText: '我的队伍', enablePullDownRefresh: true } },
+    { path: 'pages/mine/fixed-teams', style: { navigationBarTitleText: '我的循环计划' } },
     { path: 'pages/mine/settings', style: { navigationBarTitleText: '设置中心' } },
     {
       path: 'pages/team/detail',

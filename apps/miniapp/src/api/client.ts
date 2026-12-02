@@ -28,6 +28,7 @@ const READS = new Set([
   'getTeam',
   'listTeams',
   'myTeams',
+  'myFixedTeams',
   'searchProxyUsers',
 ]);
 

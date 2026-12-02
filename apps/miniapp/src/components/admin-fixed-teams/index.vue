@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { callTeam } from '../../api/team';
-import type { AdminRow, FixedTeamPlan } from '../../types/domain';
+import type { AdminRow, FixedTeamPlan, TeamRequests } from '../../types/domain';
+import { platform } from '../../platform/host';
 import AdminHostProfile from '../admin-host-profile/index.vue';
 import { usePageFeedback } from '../../composables/usePageFeedback';
 const { toast, dialog, showError } = usePageFeedback();
 const plans = ref<FixedTeamPlan[]>([]);
 defineOptions({ name: 'AdminFixedTeams' });
+const props = defineProps<{ personal?: boolean; initialPlanId?: string }>();
+let handledInitialPlan = false;
 const busy = ref(false);
 const users = ref<AdminRow[]>([]);
 const hostKeyword = ref('');
@@ -67,7 +70,7 @@ function blank(): FixedTeamPlan {
   };
 }
 function edit(plan?: FixedTeamPlan) {
-  Object.assign(form, { hostNickName: '', ...(plan || blank()) });
+  Object.assign(form, { hostNickName: '', userCreated: false, adminPaused: false, ...(plan || blank()) });
   hostKeyword.value = '';
   isNew.value = !plan;
   timePicker.value = '';
@@ -77,9 +80,20 @@ async function load() {
   loading.value = true;
   loadError.value = false;
   try {
-    const [fixed, people] = await Promise.all([callTeam('adminFixedTeams'), callTeam('adminUsers')]);
-    plans.value = fixed.list;
-    users.value = people.list;
+    if (props.personal) {
+      const fixed = await callTeam('myFixedTeams');
+      plans.value = fixed.list.map((plan) => ({ ...plan, hostOpenid: '' }));
+      if (props.initialPlanId && !handledInitialPlan) {
+        handledInitialPlan = true;
+        const selected = plans.value.find((plan) => plan.id === props.initialPlanId);
+        if (selected) edit(selected);
+        else toast.show('该固定车计划已不由你担任车头');
+      }
+    } else {
+      const [fixed, people] = await Promise.all([callTeam('adminFixedTeams'), callTeam('adminUsers')]);
+      plans.value = fixed.list;
+      users.value = people.list;
+    }
   } catch (error) {
     loadError.value = true;
     showError(error);
@@ -93,7 +107,7 @@ async function save() {
     toast.show('请填写游戏名称');
     return;
   }
-  if (!form.hostOpenid) {
+  if (!props.personal && !form.hostOpenid) {
     toast.show('请选择车头');
     return;
   }
@@ -103,9 +117,17 @@ async function save() {
   }
   busy.value = true;
   try {
-    const result = await callTeam('adminSaveFixedTeam', {
-      plan: { ...form, capacity: Number(form.capacity) },
-    });
+    const plan = { ...form, capacity: Number(form.capacity) };
+    const schedule: TeamRequests['saveMyFixedTeam']['plan'] = {
+      id: plan.id,
+      gameName: plan.gameName,
+      startTime: plan.startTime,
+      endTime: plan.endTime,
+      capacity: plan.capacity,
+    };
+    const result = props.personal
+      ? await callTeam('saveMyFixedTeam', { plan: schedule })
+      : await callTeam('adminSaveFixedTeam', { plan });
     editing.value = false;
     toast.show('计划已保存');
     if (result.generationErrors.length) {
@@ -122,12 +144,12 @@ async function save() {
   }
 }
 async function toggle(plan: FixedTeamPlan) {
-  if (busy.value) return;
+  if (busy.value || (props.personal && (!plan.userCreated || plan.adminPaused))) return;
   try {
     await dialog.confirm({
       title: plan.enabled ? '暂停固定车？' : '启用固定车？',
       msg: plan.enabled
-        ? '停止后续自动发车。当天已生成的车需要在组队管理中单独关闭。'
+        ? '停止后续自动发车。当天已生成的车可在车辆详情或组队管理中单独关闭。'
         : '恢复每天自动发车，当天尚未开始的车也会生成。',
     });
   } catch {
@@ -135,7 +157,8 @@ async function toggle(plan: FixedTeamPlan) {
   }
   busy.value = true;
   try {
-    const result = await callTeam('adminSetFixedTeamEnabled', { id: plan.id, enabled: !plan.enabled });
+    const action = props.personal ? 'setMyFixedTeamEnabled' : 'adminSetFixedTeamEnabled';
+    const result = await callTeam(action, { id: plan.id, enabled: !plan.enabled });
     toast.show('状态已更新');
     if (result.generationErrors.length)
       await dialog.alert({
@@ -149,11 +172,14 @@ async function toggle(plan: FixedTeamPlan) {
     busy.value = false;
   }
 }
+function openPublish() {
+  platform.switchTab({ url: '/pages/publish/publish' });
+}
 onMounted(load);
 </script>
 <template>
   <view class="fixed-teams">
-    <view v-if="!editing" class="panel">
+    <view v-if="!personal && !editing" class="panel">
       <view class="section-title">每天固定发车</view>
       <view class="hint mt-2 mb-4">设置一次，每天自动生成一辆新车，玩家按当天车辆报名。</view>
       <wd-button block :disabled="busy || loading || loadError" @click="edit()">新增固定车</wd-button>
@@ -175,7 +201,12 @@ onMounted(load);
             required
             hide-asterisk
           />
-          <app-picker v-model="form.platform" label="游戏平台" :columns="['Steam', '手游', '端游', '主机']" />
+          <app-picker
+            v-if="!personal"
+            v-model="form.platform"
+            label="游戏平台"
+            :columns="['Steam', '手游', '端游', '主机']"
+          />
         </view>
         <view class="fixed-section">
           <view class="fixed-section-heading">每天什么时候玩</view>
@@ -194,7 +225,7 @@ onMounted(load);
           <view class="section-hint">{{ durationText }} · 北京时间，结束时间早于开始时间表示跨天</view>
         </view>
         <view class="fixed-section">
-          <view class="fixed-section-heading">人数与语音</view>
+          <view class="fixed-section-heading">{{ personal ? '人数' : '人数与语音' }}</view>
           <wd-cell title="总人数" label="包含车头，最多20人" title-width="140px" center value-align="right">
             <view class="capacity-control"
               ><wd-input-number
@@ -207,14 +238,21 @@ onMounted(load);
             >
           </wd-cell>
           <app-picker
+            v-if="!personal"
             v-model="form.voice"
             label="语音方式"
             :columns="['不限', 'KOOK', '游戏内语音', '开麦']"
           />
         </view>
-        <view class="fixed-section">
+        <view v-if="!personal" class="fixed-section">
           <view class="fixed-section-heading">谁来当车头</view>
-          <app-input v-model="hostKeyword" label="搜索车头" placeholder="输入昵称或OpenID" clearable />
+          <app-input
+            v-if="!form.userCreated"
+            v-model="hostKeyword"
+            label="搜索车头"
+            placeholder="输入昵称或OpenID"
+            clearable
+          />
           <view v-if="hostKeyword.trim() && !matchingHosts.length" class="section-hint"
             >未找到可用用户，请让车头先打开小程序填写昵称。</view
           >
@@ -228,7 +266,7 @@ onMounted(load);
             @click="chooseHost(user)"
           />
           <view v-if="form.hostOpenid" class="host-selection">
-            <view class="selected-label">已选车头 · 自动占1位</view>
+            <view class="selected-label">{{ form.userCreated ? '计划创建者' : '已选车头' }} · 自动占1位</view>
             <admin-host-profile :user="selectedHost" :openid="form.hostOpenid" />
             <view class="hint mt-2">群组标识沿用车头资料，玩家可在车辆详情查看车头公开信息。</view>
           </view>
@@ -241,10 +279,10 @@ onMounted(load);
           >{{ form.startTime }} — {{ form.endTime
           }}<text v-if="form.endTime < form.startTime">（次日）</text></view
         >
-        <view class="preview-detail"
-          >{{ form.gameName || '待填写游戏' }} · {{ durationText }} · {{ form.capacity }}人（含车头） ·
-          {{ form.voice }}</view
-        >
+        <view class="preview-detail">
+          {{ form.gameName || '待填写游戏' }} · {{ durationText }} · {{ form.capacity }}人（含车头）
+          <text v-if="!personal"> · {{ form.voice }}</text>
+        </view>
       </view>
       <view class="hint mb-4"
         >{{
@@ -260,14 +298,17 @@ onMounted(load);
     </template>
     <wd-loading v-if="loading" />
     <wd-button v-else-if="loadError" size="small" @click="load">加载失败，点击重试</wd-button>
-    <wd-empty v-else-if="!editing && !plans.length" tip="还没有固定车计划" />
+    <view v-else-if="!editing && !plans.length">
+      <wd-empty :tip="personal ? '还没有循环计划' : '还没有固定车计划'" />
+      <wd-button v-if="personal" block @click="openPublish">去发车页设置每天循环</wd-button>
+    </view>
     <template v-if="!editing">
       <wd-card v-for="plan in plans" :key="plan.id" :title="plan.gameName" custom-class="!mx-0 !mb-4">
         <view class="plan-status"
           ><wd-tag :type="plan.enabled ? 'success' : 'info'" variant="light">{{
-            plan.enabled ? '已启用' : '已暂停'
+            plan.enabled ? '已启用' : plan.adminPaused ? '管理员已暂停' : '已暂停'
           }}</wd-tag
-          ><text>{{ plan.platform }} · {{ plan.voice }}</text></view
+          ><text v-if="!personal">{{ plan.platform }} · {{ plan.voice }}</text></view
         >
         <view class="plan-facts">
           <view
@@ -281,13 +322,20 @@ onMounted(load);
             ><text>总人数</text><text>{{ plan.capacity }}人（含车头）</text></view
           >
         </view>
-        <view class="selected-label">车头信息</view>
-        <admin-host-profile :user="hostFor(plan)" :openid="plan.hostOpenid" />
+        <template v-if="!personal">
+          <view class="selected-label">{{ plan.userCreated ? '用户自建 · 车头信息' : '车头信息' }}</view>
+          <admin-host-profile :user="hostFor(plan)" :openid="plan.hostOpenid" />
+        </template>
         <view class="flex gap-2 mt-4">
           <wd-button size="small" variant="soft" :disabled="busy" @click="edit(plan)">编辑计划</wd-button>
-          <wd-button size="small" variant="soft" :disabled="busy" @click="toggle(plan)">{{
-            plan.enabled ? '暂停发车' : '启用发车'
-          }}</wd-button>
+          <wd-button
+            v-if="!personal || (plan.userCreated && !plan.adminPaused)"
+            size="small"
+            variant="soft"
+            :disabled="busy"
+            @click="toggle(plan)"
+            >{{ plan.enabled ? '暂停发车' : '启用发车' }}</wd-button
+          >
         </view>
       </wd-card>
     </template>

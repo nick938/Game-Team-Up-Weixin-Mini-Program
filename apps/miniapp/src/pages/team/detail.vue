@@ -69,6 +69,9 @@ onShareTimeline(page.shareTimeline);
           <text v-if="view.timeLabel" class="hint">{{ view.timeLabel }}</text>
           <text v-if="officialLabel" class="official-badge">{{ officialLabel }}</text>
         </view>
+        <view v-if="page.role === 'host' && page.team.fixedPlanId" class="mt-3">
+          <wd-button size="small" variant="soft" @click="page.onEditFixedPlan">编辑固定车计划</wd-button>
+        </view>
         <view v-if="page.team.pendingHost && view.ongoing" class="hint mt-3">
           接手后，你会成为这局的车头。
         </view>

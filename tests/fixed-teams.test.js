@@ -95,3 +95,15 @@ test('invalid times, duration, capacity, IDs and unavailable hosts cannot create
   }
   await assert.rejects(service.save({ ...plan, hostOpenid: 'missing' }, 'admin'));
 });
+
+test('plans saved or read without a voice preference generate cars with the default', async () => {
+  const { rows, service, plan } = fixture();
+  const { voice, ...withoutVoice } = plan;
+  await service.save(withoutVoice, 'admin');
+  const stored = rows.get(`fixed_team_plans/${plan.id}`);
+  assert.equal(stored.voice, '不限');
+  delete stored.voice;
+  assert.deepEqual(await service.generate(), []);
+  assert.equal(rows.get(`teams/fixed_${plan.id}_2026-10-27`).voice, '不限');
+  assert.throws(() => validatePlan({ ...plan, voice: 'invalid' }), /请选择语音方式/);
+});

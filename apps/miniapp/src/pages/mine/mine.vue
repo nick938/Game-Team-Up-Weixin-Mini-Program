@@ -124,11 +124,11 @@ onShareTimeline(page.shareTimeline);
         <view class="mine-menu-group">
           <wd-cell-group border>
             <wd-cell
-              title="固定车"
-              label="每天固定开黑，联系作者帮你配置"
+              title="我的循环计划"
+              label="查看和管理每天自动发车的计划"
               is-link
               center
-              @click="page.openAuthor('fixed')"
+              @click="page.openFixedTeams"
             />
             <wd-cell
               title="申请新增群昵称"

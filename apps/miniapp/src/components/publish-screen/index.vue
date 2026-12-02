@@ -7,6 +7,7 @@ import { homeNavigationMetrics, type CapsuleRect } from '../../utils/home-naviga
 import type { FormSchema } from '@wot-ui/ui';
 import type { FormExpose } from '@wot-ui/ui/components/wd-form/types';
 import { useAppTheme } from '../../composables/useAppTheme';
+import { useTabBarOverlay } from '../../composables/useTabBarOverlay';
 import type { usePublish } from '../../composables/usePublish';
 import { platform } from '../../platform/host';
 import AppActionDock from '../../components/app-action-dock/index.vue';
@@ -20,6 +21,8 @@ function cancelClaim() {
   platform.navigateBack({ delta: 1, fail: () => platform.switchTab({ url: '/pages/publish/publish' }) });
 }
 const form = ref<FormExpose>();
+const cycleTimePicker = ref(false);
+useTabBarOverlay(cycleTimePicker);
 const navigation = ref(homeNavigationMetrics());
 const scrolled = ref(false);
 function updateNavigation() {
@@ -51,6 +54,9 @@ function errorFor(anchor: string) {
 async function submit() {
   if ((await form.value?.validate())?.valid === false) return;
   await page.onSubmit();
+}
+function confirmCycleTime(event: { value: string | number | (string | number)[] }) {
+  if (typeof event.value === 'string') page.state.cycleStartTime = event.value;
 }
 </script>
 <template>
@@ -137,9 +143,26 @@ async function submit() {
               >
             </view>
           </view>
+          <view v-if="!claimMode && !page.editingId && !page.state.claimTeamId" class="form-section">
+            <wd-cell title="每天循环" label="按北京时间自动发车，由你担任车头">
+              <wd-switch
+                :model-value="!!page.state.cycleId"
+                :disabled="page.proxyMode || page.submitting"
+                @update:model-value="page.toggleCycle(Boolean($event))"
+              />
+            </wd-cell>
+          </view>
           <view v-if="!page.state.claimTeamId" class="form-section">
             <view id="field-start">
+              <wd-cell
+                v-if="page.state.cycleId"
+                title="每日开始时间"
+                :value="page.state.cycleStartTime"
+                is-link
+                @click="cycleTimePicker = true"
+              />
               <app-datetime-picker
+                v-else
                 label="开始时间"
                 type="datetime"
                 :model-value="page.startTimestamp"
@@ -154,7 +177,7 @@ async function submit() {
                 <wd-input-number
                   :model-value="page.state.durationMinutes / 60"
                   :min="0.5"
-                  :max="24"
+                  :max="page.state.cycleId ? 23.5 : 24"
                   :step="0.5"
                   :precision="1"
                   step-strictly
@@ -179,7 +202,9 @@ async function submit() {
           <view v-if="errorFor('field-end') || errorFor('field-capacity')" class="field-error mb-3">{{
             errorFor('field-end') || errorFor('field-capacity')
           }}</view>
-          <view v-if="page.canProxy && !page.editingId && !page.state.claimTeamId" class="form-section"
+          <view
+            v-if="page.canProxy && !page.editingId && !page.state.claimTeamId && !page.state.cycleId"
+            class="form-section"
             ><wd-cell title="帮朋友发车" label="由对方担任车头"
               ><wd-switch
                 :model-value="page.proxyMode"
@@ -217,6 +242,19 @@ async function submit() {
             </view>
           </view>
         </wd-form>
+        <wd-datetime-picker
+          v-if="page.state.cycleId"
+          v-model:visible="cycleTimePicker"
+          root-portal
+          :z-index="1200"
+          type="time"
+          title="每日开始时间（北京时间）"
+          :model-value="page.state.cycleStartTime"
+          @confirm="confirmCycleTime"
+        />
+        <view v-if="page.state.cycleId" class="form-note">
+          保存后自动发车。今天的开始时间已过时，从明天开始。
+        </view>
         <view v-if="page.state.editLoadError" class="panel"
           ><view class="field-error">{{ page.state.editLoadError }}</view
           ><wd-button variant="text" @click="page.loadEdit(page.editingId)">重新加载</wd-button></view
@@ -229,7 +267,14 @@ async function submit() {
               :loading="page.submitting"
               :disabled="page.submitting || !!page.state.editLoadError"
               @click="submit"
-              >{{ page.editingId ? '保存修改' : page.proxyMode && page.proxyHost ? '帮 TA 发布' : '发车'
+              >{{
+                page.editingId
+                  ? '保存修改'
+                  : page.state.cycleId
+                    ? '保存循环计划'
+                    : page.proxyMode && page.proxyHost
+                      ? '帮 TA 发布'
+                      : '发车'
               }}<wd-icon name="arrow-right" size="16px" custom-class="!ml-2" /></wd-button
           ></app-action-dock>
         </view>

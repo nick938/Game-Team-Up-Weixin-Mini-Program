@@ -77,7 +77,7 @@ test('cancelled pause does not mutate the plan', async () => {
   await page.toggle(plan);
   assert.equal(h.calls.filter((c) => c.action === 'adminSetFixedTeamEnabled').length, 0);
 });
-test('personal fixed car and group requests explain the service and copy the author WeChat only after confirmation', async () => {
+test('Mine opens self-service plans and group requests copy the author WeChat only after confirmation', async () => {
   const confirmations = [];
   const copied = [];
   let cancelled = false;
@@ -91,19 +91,101 @@ test('personal fixed car and group requests explain the service and copy the aut
     },
   });
   const page = h.page('pages/mine/mine').bindings.page;
-  page.openAuthor('fixed');
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.match(confirmations[0].msg, /每天固定发车/);
+  page.openFixedTeams();
+  assert.deepEqual(h.navigation, ['/pages/mine/fixed-teams']);
   page.openAuthor('group');
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(confirmations[1].title, '申请新增群昵称');
-  assert.match(confirmations[1].msg, /我的 → 编辑资料 → 群组标识.*自行选择并保存/);
-  assert.match(confirmations[1].msg, /由群主添加作者微信，提供群昵称/);
-  assert.deepEqual(copied, ['Louisville_k', 'Louisville_k']);
+  assert.equal(confirmations[0].title, '申请新增群昵称');
+  assert.match(confirmations[0].msg, /我的 → 编辑资料 → 群组标识.*自行选择并保存/);
+  assert.match(confirmations[0].msg, /由群主添加作者微信，提供群昵称/);
+  assert.deepEqual(copied, ['Louisville_k']);
   cancelled = true;
   page.openAuthor('group');
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(copied.length, 2);
+  assert.equal(copied.length, 1);
+});
+
+test('daily publishing saves an overnight plan and retains the ID through profile setup and retry', async () => {
+  let attempt = 0;
+  const h = harness({
+    callTeam: async (action) => {
+      assert.equal(action, 'saveMyFixedTeam');
+      if (++attempt === 1) throw Object.assign(new Error('完善资料'), { code: 'NEED_PROFILE' });
+      if (attempt === 2) throw new Error('网络失败');
+      return { generationErrors: [] };
+    },
+  });
+  const page = h.page('pages/publish/publish');
+  page.onGameName('CS2');
+  page.toggleCycle(true);
+  page.state.cycleStartTime = '23:30';
+  page.changeDuration(90);
+  const id = page.state.cycleId;
+  await page.onSubmit();
+  assert.equal(page.state.showProfile, true);
+  page.onProfileDone({ user: { nickName: '车头' } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(page.state.cycleId, id);
+  await page.onSubmit();
+  assert.equal(page.state.cycleId, '');
+  assert.deepEqual(h.navigation, []);
+  assert.equal(h.calls.length, 3);
+  for (const { input } of h.calls) {
+    assert.deepEqual(input.plan, {
+      id,
+      gameName: 'CS2',
+      startTime: '23:30',
+      endTime: '01:00',
+      capacity: 4,
+      platform: 'Steam',
+    });
+  }
+});
+
+test('personal management loads only personal plans, saves their settings and respects an admin pause', async () => {
+  const { hostOpenid: _hostOpenid, ...schedule } = plan;
+  const mine = { ...schedule, userCreated: true };
+  const h = harness({
+    callTeam: async (action) => (action === 'myFixedTeams' ? { list: [mine] } : { generationErrors: [] }),
+  });
+  const page = h.page('components/admin-fixed-teams/index', { personal: true });
+  await page.load();
+  page.edit(page.bindings.plans.value[0]);
+  page.form.gameName = '饥荒';
+  await page.save();
+  await page.toggle(page.bindings.plans.value[0]);
+  await page.toggle({ ...mine, enabled: false, adminPaused: true });
+  const writes = h.calls.filter(({ action }) => action !== 'myFixedTeams');
+  assert.deepEqual(
+    writes.map(({ action }) => action),
+    ['saveMyFixedTeam', 'setMyFixedTeamEnabled'],
+  );
+  assert.equal(writes[0].input.plan.hostOpenid, undefined);
+  assert.equal(writes[0].input.plan.platform, undefined);
+  assert.equal(writes[0].input.plan.voice, undefined);
+  assert.equal(writes[0].input.plan.gameName, '饥荒');
+  assert.deepEqual(writes[1].input, { id: plan.id, enabled: false });
+});
+
+test('a fixed car opens its plan editor for the host, including an admin-assigned plan', async () => {
+  const { hostOpenid: _hostOpenid, ...assigned } = plan;
+  const h = harness({
+    callTeam: async (action) => (action === 'myFixedTeams' ? { list: [assigned] } : { generationErrors: [] }),
+  });
+  const detail = h.page('pages/team/detail').bindings.page;
+  detail.state.team = { fixedPlanId: plan.id };
+  detail.state.role = 'member';
+  detail.onEditFixedPlan();
+  assert.deepEqual(h.navigation, []);
+  detail.state.role = 'host';
+  detail.onEditFixedPlan();
+  assert.deepEqual(h.navigation, [`/pages/mine/fixed-teams?planId=${plan.id}`]);
+  const manager = h.page('components/admin-fixed-teams/index', { personal: true, initialPlanId: plan.id });
+  await manager.load();
+  assert.equal(manager.bindings.editing.value, true);
+  assert.equal(manager.form.id, plan.id);
+  await manager.save();
+  assert.equal(manager.bindings.editing.value, false);
 });
 
 test('time picker writes the selected field and the schedule explains overnight duration', () => {

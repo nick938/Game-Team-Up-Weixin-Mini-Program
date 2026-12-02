@@ -199,7 +199,10 @@ export interface FixedTeamPlan {
   platform: string;
   voice: string;
   enabled: boolean;
+  userCreated?: boolean;
+  adminPaused?: boolean;
 }
+export type MyFixedTeamPlan = Omit<FixedTeamPlan, 'hostOpenid'>;
 export interface GroupOption {
   value: string;
   label: string;
@@ -216,6 +219,9 @@ export interface TeamResults {
   adminFixedTeams: { list: FixedTeamPlan[] };
   adminSaveFixedTeam: { generationErrors: { id: string; message: string }[] };
   adminSetFixedTeamEnabled: { generationErrors: { id: string; message: string }[] };
+  myFixedTeams: { list: MyFixedTeamPlan[] };
+  saveMyFixedTeam: TeamResults['adminSaveFixedTeam'];
+  setMyFixedTeamEnabled: TeamResults['adminSetFixedTeamEnabled'];
   getUserRankings: { hosted: RankingUser[]; joined: RankingUser[]; generatedAt: number };
   getDailyPlay: { board: DailyBoard };
   createPlayOption: { board: DailyBoard | null };
@@ -269,6 +275,13 @@ export interface TeamRequests {
   adminFixedTeams: undefined;
   adminSaveFixedTeam: { plan: FixedTeamPlan };
   adminSetFixedTeamEnabled: { id: string; enabled: boolean };
+  myFixedTeams: undefined;
+  saveMyFixedTeam: {
+    plan: Pick<FixedTeamPlan, 'id' | 'gameName' | 'startTime' | 'endTime' | 'capacity'> & {
+      platform?: string;
+    };
+  };
+  setMyFixedTeamEnabled: TeamRequests['adminSetFixedTeamEnabled'];
   getUserRankings: undefined;
   getDailyPlay: undefined;
   createPlayOption: { gameName: string; platform: string; requestId: string };

@@ -2276,35 +2276,49 @@ async function adminHandleFeedback(event, openid) {
 function fixedTeamsService() {
   return require("./lib/fixed-teams").createFixedTeams(db, {
     now: nowMs,
-    readPlans: () => readAllRows("fixed_team_plans"),
+    readPlans: () => readAllRows("fixed_team_plans", { enabled: true }),
     requireHost: requireProfile,
   });
 }
-async function adminFixedTeams(event, openid) {
-  const denied = await adminGuard(openid);
-  if (denied) return denied;
+async function adminFixedTeams(event, openid, { self = false } = {}) {
+  if (!self) {
+    const denied = await adminGuard(openid);
+    if (denied) return denied;
+  }
   const service = fixedTeamsService();
-  if (event.type === "adminSaveFixedTeam") {
-    const plan = require("./lib/fixed-teams").validatePlan(event.plan);
+  async function generateFor(id) {
+    // A generation failure after saving must not look like a failed plan write.
+    try { return await service.generate(id); }
+    catch (error) { return [{ id, message: error.message }]; }
+  }
+  if (event.type === (self ? "saveMyFixedTeam" : "adminSaveFixedTeam")) {
+    if (self) {
+      await requireProfile(openid);
+      const limited = await rateLimitExceeded(openid, "createTeam");
+      if (limited) return fail(limited);
+    }
+    const plan = require("./lib/fixed-teams").validatePlan(
+      self
+        ? { ...event.plan, hostOpenid: openid, enabled: true, platform: event.plan?.platform || "Steam", voice: "不限" }
+        : event.plan
+    );
     const textError = await textSafeError(openid, [plan.gameName], "游戏名称未通过安全检测，请修改或稍后重试", true);
     if (textError) return fail(textError);
-    await service.save(plan, openid);
-    // Saving is committed even if today's generation fails; report this separately.
-    let generationErrors;
-    try { generationErrors = await service.generate(); }
-    catch (error) { generationErrors = [{ id: plan.id, message: error.message }]; }
-    return ok({ generationErrors });
+    await service.save(plan, openid, { self });
+    if (self) await recordAction(openid, "createTeam");
+    return ok({ generationErrors: await generateFor(plan.id) });
   }
-  if (event.type === "adminSetFixedTeamEnabled") {
-    await service.setEnabled(event.id, event.enabled, openid);
-    let generationErrors = [];
-    if (event.enabled) {
-      try { generationErrors = await service.generate(); }
-      catch (error) { generationErrors = [{ id: event.id, message: error.message }]; }
-    }
-    return ok({ generationErrors });
+  if (event.type === (self ? "setMyFixedTeamEnabled" : "adminSetFixedTeamEnabled")) {
+    if (self && event.enabled === true) await requireProfile(openid);
+    await service.setEnabled(event.id, event.enabled, openid, { self });
+    return ok({ generationErrors: event.enabled ? await generateFor(event.id) : [] });
   }
-  const list = (await readAllRows("fixed_team_plans")).map(({ updatedBy, ...plan }) => plan);
+  const rows = await readAllRows("fixed_team_plans", self ? { hostOpenid: openid } : undefined);
+  const list = rows.map(({ _id, updatedBy, ownerOpenid, hostOpenid, ...plan }) => ({
+    ...plan,
+    userCreated: Boolean(ownerOpenid),
+    ...(!self ? { hostOpenid } : {}),
+  }));
   return ok({ list });
 }
 
@@ -2377,6 +2391,10 @@ exports.main = async (event) => {
         if (event.type === "adminGroups") return ok(await groupsService.read());
         return ok(await groupsService.save(event.group, openid));
       }
+      case "myFixedTeams":
+      case "saveMyFixedTeam":
+      case "setMyFixedTeamEnabled":
+        return await adminFixedTeams(event, openid, { self: true });
       case "adminFixedTeams":
       case "adminSaveFixedTeam":
       case "adminSetFixedTeamEnabled":

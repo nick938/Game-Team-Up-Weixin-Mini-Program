@@ -100,6 +100,8 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
       proxySearching: false,
       proxyResults: [] as User[],
       proxyHost: null as User | null,
+      cycleId: '',
+      cycleStartTime: start.time,
     };
   }
   const state = reactive({
@@ -127,6 +129,8 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
       state.endTime,
       state.platform,
       state.proxyHost,
+      state.cycleStartTime,
+      state.cycleId,
     ],
     (values, previous) => {
       const anchors = [
@@ -139,6 +143,8 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
         'field-end',
         'field-platform',
         'field-proxy',
+        'field-start',
+        'field-end',
       ];
       if (
         values.some(
@@ -246,6 +252,7 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
         moreHint: moreSettingsHint(extras),
         canProxy: false,
         proxyMode: false,
+        cycleId: '',
       });
     } catch (error) {
       const e: Error & { code?: string } = error instanceof Error ? error : new Error(String(error));
@@ -341,6 +348,7 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
     }
     const proxyMode = state.proxyMode;
     const proxyHost = state.proxyHost;
+    const cycleId = state.cycleId;
     applyDraft(team);
     changeStart(startAt);
     const minutes = detectDurationMinutes(team.startAt, team.endAt || team.expireAt || 0);
@@ -350,6 +358,8 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
       selectedHistoryId: team._id,
       proxyMode,
       proxyHost,
+      cycleId,
+      cycleStartTime: state.startTime,
     });
   }
   const DRAFT_KEY = 'publish-draft-v2';
@@ -406,7 +416,11 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
       writeLocal(DRAFT_KEY, null);
       return;
     }
-    writeLocal(DRAFT_KEY, { ...buildTeam(), roomPwd: '' });
+    writeLocal(DRAFT_KEY, {
+      ...buildTeam(),
+      roomPwd: '',
+      ...(state.cycleId ? { cycleId: state.cycleId, cycleStartTime: state.cycleStartTime } : {}),
+    });
   }
   function restoreDraft() {
     if (draftRestored) return;
@@ -422,6 +436,17 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
       roomNo: draft.roomNo || '',
       fromLast: false,
     });
+    if (
+      typeof draft.cycleId === 'string' &&
+      /^plan_\w+$/.test(draft.cycleId) &&
+      typeof draft.cycleStartTime === 'string' &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(draft.cycleStartTime)
+    ) {
+      patchState({
+        cycleId: draft.cycleId,
+        cycleStartTime: draft.cycleStartTime,
+      });
+    }
   }
   function startNew() {
     writeLocal(DRAFT_KEY, null);
@@ -603,8 +628,17 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
     state.proxySearchToken = (state.proxySearchToken || 0) + 1;
   }
   let ownContactBeforeProxy = '';
+  function toggleCycle(enabled: boolean) {
+    if (claimMode || state.claimTeamId || state.editingId || state.proxyMode || state.submitting) return;
+    if (enabled === Boolean(state.cycleId)) return;
+    patchState({
+      cycleId: enabled ? `plan_${Date.now()}_${Math.random().toString(36).slice(2, 10)}` : '',
+      cycleStartTime: state.startTime,
+      validationError: null,
+    });
+  }
   function toggleProxy(input: boolean) {
-    if (state.editingId || !state.canProxy) return;
+    if (state.editingId || state.cycleId || !state.canProxy || state.submitting) return;
     cancelProxySearch();
     const proxyMode = Boolean(input);
     if (proxyMode === state.proxyMode) return;
@@ -707,12 +741,21 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
   async function onSubmit() {
     if (state.submitting || state.editLoadError) return;
     const team = buildTeam();
-    const error = validatePublishTeam(team, {
-      maxMs: MAX_TEAM_MS,
-      maxHours: MAX_TEAM_HOURS,
-      now: Date.now(),
-      needProxyHost: !state.editingId && state.proxyMode && !(state.proxyHost && state.proxyHost.userId),
-    });
+    const cycling = Boolean(
+      state.cycleId && !state.editingId && !state.proxyMode && !state.claimTeamId && !claimMode,
+    );
+    const cycleStart = Date.parse(`2000-01-01T${state.cycleStartTime}:00Z`);
+    const cycleEnd = cycleStart + state.durationMinutes * 60_000;
+    const error =
+      cycling && state.durationMinutes >= 1440
+        ? { message: '每天循环的单次时长需少于24小时', anchor: 'field-end' }
+        : validatePublishTeam(cycling ? { ...team, startAt: cycleStart, endAt: cycleEnd } : team, {
+            maxMs: MAX_TEAM_MS,
+            maxHours: MAX_TEAM_HOURS,
+            now: cycling ? cycleStart : Date.now(),
+            needProxyHost:
+              !state.editingId && state.proxyMode && !(state.proxyHost && state.proxyHost.userId),
+          });
     state.validationError = error;
     if (error) {
       toast.show(error.message);
@@ -720,9 +763,35 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
       return;
     }
     const editingId = state.editingId;
+    if (cycling) saveDraft();
     state.submitting = true;
     patchState({ submitting: true });
     try {
+      if (cycling) {
+        const result = await callTeam('saveMyFixedTeam', {
+          plan: {
+            id: state.cycleId,
+            gameName: team.gameName,
+            startTime: state.cycleStartTime,
+            endTime: new Date(cycleEnd).toISOString().slice(11, 16),
+            capacity: team.capacity,
+            platform: team.platform,
+          },
+        });
+        rememberPublishedGame(team.gameName);
+        rememberSettings();
+        writeLocal(DRAFT_KEY, null);
+        patchState({ ...emptyForm(), submitting: true });
+        if (result.generationErrors.length) {
+          await dialog.alert({
+            title: '计划已保存，发车待重试',
+            msg: result.generationErrors.map((error) => error.message).join('；'),
+          });
+        } else {
+          toast.success('循环计划已保存');
+        }
+        return;
+      }
       // A schedule conflict is advisory; it never silently prevents participation.
       let conflicts = [] as import('../types/domain').Team[];
       try {
@@ -973,6 +1042,7 @@ export function usePublish({ claimMode = false }: { claimMode?: boolean } = {}) 
     durationOptions,
     changeStart,
     changeDuration,
+    toggleCycle,
     MAX_TEAM_MS,
     DURATION_PICKER,
     DURATION_PICKER_LABELS,

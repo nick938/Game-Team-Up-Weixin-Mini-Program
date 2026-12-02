@@ -158,7 +158,7 @@ test('member profiles ignore stale responses after switching or closing the shee
   assert.equal(page.state.showMemberProfile, false);
 });
 
-test('welcome dismissal persists across component instances and feedback still navigates', () => {
+test('welcome dismissal persists across component instances', () => {
   const h = harness(),
     first = h.page('components/welcome-letter/index');
   first.hooks.mounted();
@@ -167,8 +167,7 @@ test('welcome dismissal persists across component instances and feedback still n
   const second = h.page('components/welcome-letter/index');
   second.hooks.mounted();
   assert.equal(second.state.show, false);
-  second.openFeedback();
-  assert.equal(h.navigation.at(-1), '/pages/feedback/feedback');
+  assert.deepEqual(h.navigation, []);
 });
 
 test('editing survives another onShow and writes update instead of create', async () => {

@@ -17,12 +17,15 @@ function backend({ teams = [], members = [], users = [], feedback = [], reports 
     collection(name) {
       const rows = tables[name] || (tables[name] = []);
       // 默认忽略 skip/limit（老测试依赖全量返回）；paginate 时按真实数据库语义切片。
-      let _skip = 0, _limit = Infinity;
+      let _skip = 0, _limit = Infinity, fixedCondition;
       return {
-        where() { return this; }, orderBy() { return this; },
+        where(condition) { if (name === 'fixed_team_plans') fixedCondition = condition; return this; }, orderBy() { return this; },
         limit(n) { _limit = n; return this; },
         skip(n) { _skip = n; return this; },
-        async get() { return { data: paginate ? rows.slice(_skip, _skip + _limit) : rows }; },
+        async get() {
+          const matching = fixedCondition ? rows.filter(row => Object.entries(fixedCondition).every(([key, value]) => row[key] === value)) : rows;
+          return { data: paginate ? matching.slice(_skip, _skip + _limit) : matching };
+        },
         async add({ data }) {
           const _id = `${name}_${rows.length + 1}`;
           rows.push({ _id, ...data });
@@ -1681,7 +1684,7 @@ test('invalid contact payloads fail before any profile write', async () => {
   }
 });
 
-test('fixed plan management is admin-only; timer and lobby create real joinable cars with host groups', async () => {
+test('admin fixed plan actions are guarded; timer and lobby create joinable cars with host groups', async () => {
   const teams = [], members = [];
   const ctx = backend({ teams, members, users: [{ _id: 'host', nickName: '固定车头', groupIds: ['underground-gaming'] }], env: { ADMIN_OPENIDS: 'boss' } });
   ctx.nowMs = () => Date.parse('2026-10-27T12:00:00+08:00');
@@ -1709,6 +1712,75 @@ test('fixed plan management is admin-only; timer and lobby create real joinable 
   assert.equal(list.list.length, 1);
   assert.equal(list.list[0].updatedBy, undefined);
   assert.equal((await ctx.adminFixedTeams({ type: 'adminSetFixedTeamEnabled', id: plan.id, enabled: false }, 'boss')).ok, true);
+});
+
+test('self-service fixed plans enforce owner, host and admin pause across the public actions', async () => {
+  const teams = [];
+  const members = [];
+  const users = [
+    { _id: 'alice', nickName: '玩家甲', groupIds: ['underground-gaming'] },
+    { _id: 'bob', nickName: '玩家乙' },
+    { _id: 'banned', nickName: '封禁玩家', banned: true },
+    { _id: 'newbie' },
+  ];
+  const ctx = backend({ teams, members, users, env: { ADMIN_OPENIDS: 'boss' } });
+  ctx.nowMs = () => Date.parse('2026-10-27T12:00:00+08:00');
+  const rpc = (as, type, input = {}) => {
+    ctx.getOpenid = async () => as;
+    return ctx.exports.main({ ...input, type });
+  };
+  const plan = { id: 'alice-plan-1', gameName: 'CS2', hostOpenid: 'bob', ownerOpenid: 'bob', startTime: '23:00', endTime: '01:00', capacity: 4, platform: 'Steam', voice: '不限' };
+  const legacy = { ...plan, id: 'legacy-plan-1', enabled: false, hostOpenid: 'alice', platform: '手游', voice: 'KOOK' };
+  assert.equal((await rpc('boss', 'adminSaveFixedTeam', { plan: legacy })).ok, true);
+  assert.equal((await rpc('alice', 'saveMyFixedTeam', { plan: { ...legacy, platform: undefined, voice: undefined, capacity: 6 } })).ok, true);
+  assert.equal((await rpc('bob', 'saveMyFixedTeam', { plan: legacy })).ok, false);
+  assert.equal((await rpc('alice', 'setMyFixedTeamEnabled', { id: legacy.id, enabled: true })).ok, false);
+  assert.equal((await rpc('banned', 'saveMyFixedTeam', { plan })).code, 'BANNED');
+  assert.equal((await rpc('newbie', 'saveMyFixedTeam', { plan })).code, 'NEED_PROFILE');
+  const { voice, ...withoutVoice } = plan;
+  const saved = await rpc('alice', 'saveMyFixedTeam', { plan: withoutVoice });
+  assert.equal(saved.ok, true, saved.errMsg);
+  assert.equal(saved.generationErrors.length, 0);
+  assert.equal((await rpc('alice', 'saveMyFixedTeam', { plan })).ok, true);
+  assert.equal(teams.length, 1);
+  assert.equal(members.length, 1);
+  assert.equal(teams[0].openid, 'alice');
+  assert.equal(teams[0].endAt, Date.parse('2026-10-28T01:00:00+08:00'));
+  const mine = (await rpc('alice', 'myFixedTeams')).list;
+  assert.equal(mine.length, 2);
+  const ownPlan = mine.find(item => item.id === plan.id);
+  assert.equal(ownPlan.hostOpenid, undefined);
+  assert.equal(ownPlan.ownerOpenid, undefined);
+  assert.equal(ownPlan.voice, '不限');
+  const assigned = mine.find(item => item.id === legacy.id);
+  assert.equal(assigned.userCreated, false);
+  assert.equal(assigned.platform, '手游');
+  assert.equal(assigned.voice, 'KOOK');
+  assert.equal(assigned.capacity, 6);
+  assert.equal((await rpc('bob', 'myFixedTeams')).list.length, 0);
+  assert.equal((await rpc('bob', 'saveMyFixedTeam', { plan })).ok, false);
+  assert.equal((await rpc('bob', 'setMyFixedTeamEnabled', { id: plan.id, enabled: false })).ok, false);
+  assert.equal((await rpc('alice', 'setMyFixedTeamEnabled', { id: plan.id, enabled: false })).ok, true);
+  assert.equal((await rpc('alice', 'setMyFixedTeamEnabled', { id: plan.id, enabled: true })).ok, true);
+  const admin = (await rpc('boss', 'adminFixedTeams')).list.find(item => item.id === plan.id);
+  assert.equal(admin.userCreated, true);
+  assert.equal(admin.hostOpenid, 'alice');
+  assert.equal((await rpc('boss', 'adminSaveFixedTeam', { plan: { ...admin, hostOpenid: 'bob' } })).ok, false);
+  assert.equal((await rpc('boss', 'adminSetFixedTeamEnabled', { id: plan.id, enabled: false })).ok, true);
+  assert.equal((await rpc('alice', 'saveMyFixedTeam', { plan: { ...plan, gameName: '饥荒' } })).ok, true);
+  assert.equal((await rpc('alice', 'setMyFixedTeamEnabled', { id: plan.id, enabled: true })).ok, false);
+  const paused = (await rpc('alice', 'myFixedTeams')).list.find(item => item.id === plan.id);
+  assert.equal(paused.adminPaused, true);
+  assert.equal(paused.enabled, false);
+  assert.equal(teams[0].gameName, 'CS2');
+  ctx.nowMs = () => Date.parse('2026-10-28T12:00:00+08:00');
+  await ctx.fixedTeamsService().generate();
+  assert.equal(teams.length, 1);
+  assert.equal((await rpc('boss', 'adminSetFixedTeamEnabled', { id: plan.id, enabled: true })).ok, true);
+  assert.equal(teams[1].gameName, '饥荒');
+  assert.equal((await rpc('boss', 'adminSaveFixedTeam', { plan: { ...legacy, hostOpenid: 'bob' } })).ok, true);
+  assert.equal((await rpc('alice', 'saveMyFixedTeam', { plan: legacy })).ok, false);
+  assert.equal((await rpc('bob', 'saveMyFixedTeam', { plan: legacy })).ok, true);
 });
 
 test('ordinary publishers cannot forge recurring metadata', async () => {
