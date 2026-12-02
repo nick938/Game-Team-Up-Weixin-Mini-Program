@@ -1,6 +1,27 @@
 // New versions go first. Keep published records when adding the next version.
 export const CHANGELOG = [
   {
+    version: '2.3.0',
+    date: '2026-12-02',
+    sections: [
+      {
+        title: '新增',
+        items: [
+          '发车时打开「每天循环」，设好时间和人数，每天自动发车。',
+          '在「我的 → 我的循环计划」管理计划。车头也可以从固定车详情直接编辑计划。',
+        ],
+      },
+      {
+        title: '优化',
+        items: ['更新首次欢迎语，鼓励大家放心发车，并介绍循环发车。'],
+      },
+      {
+        title: '修复',
+        items: ['修复保存循环计划时提示选择语音的问题。'],
+      },
+    ],
+  },
+  {
     version: '2.2.1',
     date: '2026-11-27',
     sections: [

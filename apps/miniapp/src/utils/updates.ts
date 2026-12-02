@@ -1,6 +1,21 @@
 // Add new announcements at the top. Keep an announcement's id stable after release.
 export const UPDATES = [
   {
+    id: '2026-12-02-daily-fixed-teams',
+    date: '2026-12-02',
+    title: '2.3.0 · 想玩就发车',
+    items: [
+      {
+        title: '每天循环发车',
+        description: '发车时打开「每天循环」，设好开始时间、时长和人数，每天自动发车。',
+      },
+      {
+        title: '管理你的循环计划',
+        description: '在「我的 → 我的循环计划」查看和编辑计划，也可以从自己担任车头的固定车详情进入编辑。',
+      },
+    ],
+  },
+  {
     id: '2026-10-19-card-reactions',
     date: '2026-10-19',
     title: '大厅更清爽，卡片互动更方便',
